@@ -18,6 +18,8 @@ void execute(cmdLine *pCmdLine){
     }
 }
 
+#define HISTLEN 10 // PART 4
+
 // Global variable to track debug mode
 int debug_mode = 0;
 
@@ -165,6 +167,36 @@ void freeProcessList(process* process_list) {
     }
 }
 
+// PART 4 - History implementation
+char *history_list[HISTLEN] = {NULL};
+int history_count = 0;
+
+// PART 4 - History helper functions
+void addToHistory(const char *cmdLine) {
+    int idx = history_count % HISTLEN;
+    if (history_list[idx] != NULL) {
+        free(history_list[idx]);
+    }
+    history_list[idx] = strdup(cmdLine);
+    history_count++;
+}
+
+void printHistory() {
+    int oldest = (history_count < HISTLEN) ? 1 : (history_count - HISTLEN + 1);
+    for (int i = oldest; i <= history_count; i++) {
+        int idx = (i - 1) % HISTLEN;
+        printf("%d %s", i, history_list[idx]); // The cmdLine already contains \n
+    }
+}
+
+void freeHistory() {
+    for (int i = 0; i < HISTLEN; i++) {
+        if (history_list[i] != NULL) {
+            free(history_list[i]);
+        }
+    }
+}
+
 
 int main(int argc, char **argv) {
     char cwd[PATH_MAX];
@@ -192,6 +224,32 @@ int main(int argc, char **argv) {
             break; 
         }
 
+        // PART 4 - History Execution (!! or !n)
+        if (input[0] == '!') {
+            int cmd_num = -1;
+            if (input[1] == '!') { // "!!" command
+                if (history_count == 0) {
+                    fprintf(stderr, "Error: History is empty\n");
+                    continue;
+                }
+                cmd_num = history_count;
+            } else { // "!n" command
+                cmd_num = atoi(&input[1]);
+                int oldest = (history_count < HISTLEN) ? 1 : (history_count - HISTLEN + 1);
+                if (cmd_num < oldest || cmd_num > history_count || cmd_num <= 0) {
+                    fprintf(stderr, "Error: Invalid history command number\n");
+                    continue;
+                }
+            }
+            
+            // Retrieve the command from history and overwrite the input buffer
+            int idx = (cmd_num - 1) % HISTLEN;
+            strcpy(input, history_list[idx]);
+        }
+
+        // PART 4 - Add the unparsed command to history
+        addToHistory(input);
+
         // Check if the user wants to quit
         if (strcmp(input, "quit\n") == 0) {
             printf("Exiting shell\n");
@@ -202,6 +260,13 @@ int main(int argc, char **argv) {
         // Parse the input and execute the command
         struct cmdLine *cmd = parseCmdLines(input);
         if (cmd == NULL) continue; 
+
+        // PART 4 - add the "history" command to print the history list
+        if (strcmp(cmd->arguments[0], "history") == 0) {
+            printHistory();
+            freeCmdLines(cmd);
+            continue;
+        }
 
         // PART 3 - add the "procs" command to print the process list
         if (strcmp(cmd->arguments[0], "procs") == 0) {
