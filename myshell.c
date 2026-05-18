@@ -8,16 +8,6 @@
 #include <signal.h>
 #include <fcntl.h>
 
-void execute(cmdLine *pCmdLine){
-    // execv replaces the current process image (Shell's code) 
-    // with a new process image (the program we want to run)
-    if (execvp(pCmdLine->arguments[0], pCmdLine->arguments) == -1) {
-        // If execv returns, it means there was an error
-        perror("Execution failed");
-        _exit(1);
-    }
-}
-
 #define HISTLEN 10 // PART 4
 
 // Global variable to track debug mode
@@ -29,13 +19,12 @@ int debug_mode = 0;
 #define RUNNING      1
 #define SUSPENDED    0
 
-
 typedef struct process{
     cmdLine* cmd;   /* the parsed command line*/
     pid_t pid; 	    /* the process id that is running the command*/
     int status;     /* status of the process: RUNNING/SUSPENDED/TERMINATED */
     struct process *next;	/* next process in chain */
-    } process;
+} process;
 
 // Global variable to hold the process list
 process* global_process_list = NULL; // Initialize global list the process list to NULL 
@@ -198,6 +187,23 @@ void freeHistory() {
 }
 
 
+void execute(cmdLine *pCmdLine){
+    // execv replaces the current process image (Shell's code) 
+    // with a new process image (the program we want to run)
+    if (execvp(pCmdLine->arguments[0], pCmdLine->arguments) == -1) {
+        // If execv returns, it means there was an error
+        perror("Execution failed");
+
+        ///////new
+        // Clean inherited memory before the child exits
+        freeProcessList(global_process_list);
+        freeHistory();
+        freeCmdLines(pCmdLine);
+
+        _exit(1);
+    }
+}
+
 int main(int argc, char **argv) {
     char cwd[PATH_MAX];
     char input[2048];
@@ -216,6 +222,9 @@ int main(int argc, char **argv) {
         } 
         else {
             perror("getcwd() error");
+
+            freeProcessList(global_process_list);
+            freeHistory();
             exit(1);
         }
 
@@ -253,7 +262,8 @@ int main(int argc, char **argv) {
         // Check if the user wants to quit
         if (strcmp(input, "quit\n") == 0) {
             printf("Exiting shell\n");
-            freeProcessList(global_process_list); //  PART 3 - Free the process list before exiting
+            freeProcessList(global_process_list); //  PART 3 - Free the process list before exitin
+            freeHistory();                        // <--- התוספת שלנו! מנקה את ההיסטוריה
             break; 
         }
 
@@ -393,7 +403,14 @@ int main(int argc, char **argv) {
                 // Valid input redirection (<) for the first command if it exists
                 if (cmd->inputRedirect != NULL) {
                     int fd_in = open(cmd->inputRedirect, O_RDONLY);
-                    if (fd_in == -1) { perror("error opening input file"); _exit(1); }
+                    if (fd_in == -1) { 
+                        perror("error opening input file"); 
+
+                        freeProcessList(global_process_list);
+                        freeHistory();
+                        freeCmdLines(cmd);
+                        _exit(1); 
+                    }
                     dup2(fd_in, STDIN_FILENO);
                     close(fd_in);
                 }
@@ -404,6 +421,12 @@ int main(int argc, char **argv) {
                 // Close original pipe file descriptors
                 close(pipefd[0]);
                 close(pipefd[1]);
+                
+                ///new
+                // Free the right side of the pipe in child1 before executing to prevent leaks on failure
+                cmdLine* right_cmd = cmd->next;
+                cmd->next = NULL;
+                freeCmdLines(right_cmd);
                 
                 execute(cmd); 
             }
@@ -427,23 +450,42 @@ int main(int argc, char **argv) {
                 // Valid output redirection (>) for the second command if it exists
                 if (cmd->next->outputRedirect != NULL) {
                     int fd_out = open(cmd->next->outputRedirect, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                    if (fd_out == -1) { perror("error opening output file"); _exit(1); }
+                    if (fd_out == -1) { 
+                        perror("error opening output file"); 
+
+                        freeProcessList(global_process_list);
+                        freeHistory();
+                        freeCmdLines(cmd);
+                        _exit(1); 
+                    }
                     dup2(fd_out, STDOUT_FILENO);
                     close(fd_out);
                 }
                 
-                execute(cmd->next); // Dynamic execution of the next command in the list
+                //new 
+                cmdLine* right_cmd = cmd->next;
+                cmd->next = NULL;
+                freeCmdLines(cmd); 
+
+                execute(right_cmd); // Dynamic execution of the next command in the list
+                //execute(cmd->next); // Dynamic execution of the next command in the list
             }
 
             // Parent closes the read end of the pipe
             close(pipefd[0]);
 
             // PART 3 - Add both child processes to the process list
+            /* ///////new
             addProcess(&global_process_list, cmd, child1);
             addProcess(&global_process_list, cmd->next, child2);
+            */
+            cmdLine* next_cmd = cmd->next;
+            cmd->next = NULL; // Sever the link to prevent double free in freeProcessList
+            addProcess(&global_process_list, cmd, child1);
+            addProcess(&global_process_list, next_cmd, child2);
 
             // Synchronization and waiting only if the command is blocking (without & at the end)
-            if (cmd->blocking == 1 || cmd->next->blocking == 1) {
+            if (cmd->blocking == 1 || next_cmd->blocking == 1) {
                 waitpid(child2, NULL, 0);
                 waitpid(child1, NULL, 0);
             }
@@ -454,8 +496,11 @@ int main(int argc, char **argv) {
 
             if (pid == -1) {
                 perror("fork failed");
+
+                freeProcessList(global_process_list);
+                freeHistory();
                 freeCmdLines(cmd);
-                exit(1);
+                _exit(1);
             } 
             else if (pid == 0) {  //Child Process
                 //3
@@ -463,6 +508,10 @@ int main(int argc, char **argv) {
                     int fd_in = open(cmd->inputRedirect, O_RDONLY); // Open file for reading
                     if (fd_in == -1) {  
                         perror("error opening input file"); 
+
+                        freeProcessList(global_process_list);
+                        freeHistory();
+                        freeCmdLines(cmd);
                         _exit(1); 
                     }
                     //Redirect standard input to the file created by the user
@@ -475,6 +524,10 @@ int main(int argc, char **argv) {
                     int fd_out = open(cmd->outputRedirect, O_WRONLY | O_CREAT | O_TRUNC, 0644);
                     if (fd_out == -1) {
                         perror("error opening output file"); 
+
+                        freeProcessList(global_process_list);
+                        freeHistory();
+                        freeCmdLines(cmd);
                         _exit(1); 
                     }
                     //Redirect standard output to the file created by the user
@@ -502,9 +555,7 @@ int main(int argc, char **argv) {
                 }
             }
         }
-    
-        // free the memory allocated for the command line structure
-        // freeCmdLines(cmd);
+
         
     }
     return 0;
