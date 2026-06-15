@@ -400,6 +400,7 @@ int main(int argc, char **argv) {
             }
             
             if (child1 == 0) { // Left child process code
+                setpgid(0, 0); // Set the process group ID to the child's PID to allow group signal handling
                 // Valid input redirection (<) for the first command if it exists
                 if (cmd->inputRedirect != NULL) {
                     int fd_in = open(cmd->inputRedirect, O_RDONLY);
@@ -432,6 +433,7 @@ int main(int argc, char **argv) {
             }
 
             // Parent closes the write end immediately after the first fork
+            setpgid(child1, child1); // Set the process group ID for the first child to its own PID
             close(pipefd[1]);
 
             // --- Child 2: Executes the right-hand side command (e.g., grep) ---            
@@ -443,6 +445,8 @@ int main(int argc, char **argv) {
             }
             
             if (child2 == 0) { // Right child process code
+                setpgid(0, child1); // Join the process group of child1
+                
                 // Redirect child's stdin to the read end of the pipe
                 dup2(pipefd[0], STDIN_FILENO);
                 close(pipefd[0]); // Close original pipe read end
@@ -472,6 +476,7 @@ int main(int argc, char **argv) {
             }
 
             // Parent closes the read end of the pipe
+            setpgid(child2, child1);
             close(pipefd[0]);
 
             // PART 3 - Add both child processes to the process list
@@ -493,6 +498,8 @@ int main(int argc, char **argv) {
         // the command is not a pipe command, proceed with the normal fork and execute - original code from lab 2
         else {
             pid_t pid = fork();
+
+            setpgid(pid, pid); // Set the process group ID for the child to its own PID to allow group signal handling
 
             if (pid == -1) {
                 perror("fork failed");
@@ -538,6 +545,8 @@ int main(int argc, char **argv) {
                 execute(cmd);
             } 
             else {
+                setpgid(0, 0); // Create a new process group for the single command
+
                 if (debug_mode) {
                     //Print debug information to stderr
                     fprintf(stderr, "PID: %d\n", pid);
